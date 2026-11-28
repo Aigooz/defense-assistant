@@ -1,0 +1,12 @@
+<resources>
+    <color name="ink">#17222D</color>
+    <color name="muted">#66737F</color>
+    <color name="paper">#F7F9F8</color>
+    <color name="surface">#FFFFFF</color>
+    <color name="line">#DCE4E1</color>
+    <color name="teal">#0D746E</color>
+    <color name="teal_dark">#07514E</color>
+    <color name="mint">#E2F2EF</color>
+    <color name="amber">#F2B84B</color>
+    <color name="rose">#C65A62</color>
+</resources>
