@@ -29,7 +29,7 @@ The release workflow is triggered by pushing a tag matching `v*`. It builds a si
 2. Bump `versionCode` and `versionName` in `app/build.gradle`.
 3. Commit and push the change.
 4. Create and push a tag, for example `v0.3.0`.
-5. GitHub Actions publishes `答辩伴答-v0.3.0.apk` to the Release.
+5. GitHub Actions publishes `defense-assistant-v0.3.0.apk` to the Release.
 
 The app's “检查 GitHub 更新” button reads the public latest Release API and opens that APK asset. It intentionally does not silently install updates.
 

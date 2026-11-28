@@ -46,7 +46,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           asset="app/build/outputs/apk/release/app-release.apk"
-          renamed="答辩伴答-${GITHUB_REF_NAME}.apk"
+          # Keep the asset name ASCII so GitHub clients and Android browsers
+          # handle the download consistently across locales.
+          renamed="defense-assistant-${GITHUB_REF_NAME}.apk"
           cp "$asset" "$renamed"
           gh release create "$GITHUB_REF_NAME" "$renamed" \
             --repo "$GITHUB_REPOSITORY" \
