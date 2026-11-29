@@ -8,20 +8,25 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.BroadcastReceiver;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.Rect;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
+import android.media.projection.MediaProjectionManager;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
@@ -36,6 +41,8 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+
+import androidx.core.content.ContextCompat;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -57,7 +64,10 @@ import java.nio.charset.Charset;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
@@ -71,6 +81,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class MainActivity extends Activity {
     private static final int AUDIO_REQUEST = 42;
     private static final int FILE_REQUEST = 43;
+    private static final int SYSTEM_AUDIO_REQUEST = 44;
+    private static final int NOTIFICATION_REQUEST = 45;
     private static final String PREFS = "defense_assistant";
     private static final String KNOWLEDGE_FILE = "knowledge.txt";
     private static final String TRANSCRIPT_FILE = "transcript.txt";
@@ -84,9 +96,13 @@ public class MainActivity extends Activity {
     private static final String GITHUB_LATEST_API = "https://api.github.com/repos/" + GITHUB_REPO + "/releases/latest";
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService storageExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService audioTranscriptionExecutor = Executors.newSingleThreadExecutor();
+    private final Set<String> audioChunksInFlight = Collections.synchronizedSet(new HashSet<>());
     private SpeechRecognizer recognizer;
     private Intent recognizerIntent;
     private boolean listening = false;
+    private boolean systemAudioListening = false;
+    private boolean waitingForNotificationPermission = false;
     private String activeSpeaker = "考官";
     private String lastQuestion = "";
     private final StringBuilder transcript = new StringBuilder();
@@ -99,12 +115,15 @@ public class MainActivity extends Activity {
     private TextView answerContextText;
     private TextView speakerText;
     private Button listeningButton;
+    private Button systemAudioButton;
     private Button importButton;
     private ScrollView mainScroll;
     private EditText questionInput;
     private EditText endpointInput;
     private EditText apiKeyInput;
     private EditText modelInput;
+    private EditText audioEndpointInput;
+    private EditText audioModelInput;
     private SharedPreferences prefs;
     private Button generateButton;
     private Button localAnswerButton;
@@ -135,6 +154,26 @@ public class MainActivity extends Activity {
     private String currentUtteranceSpeaker = "";
     private String lastFinalSpeaker = "";
     private String lastFinalText = "";
+    private final BroadcastReceiver systemAudioReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (intent == null) return;
+            String action = intent.getAction();
+            if (SystemAudioCaptureService.ACTION_STATUS.equals(action)) {
+                String message = intent.getStringExtra(SystemAudioCaptureService.EXTRA_STATUS);
+                setStatus(message == null ? "系统音频状态已更新" : message);
+                if (systemAudioButton != null && message != null
+                        && (message.contains("无法") || message.contains("中断")
+                        || message.contains("撤销") || message.contains("拒绝")
+                        || message.contains("已停止"))) {
+                    systemAudioListening = false;
+                    systemAudioButton.setText("开启系统音频");
+                }
+            } else if (SystemAudioCaptureService.ACTION_CHUNK.equals(action)) {
+                String file = intent.getStringExtra(SystemAudioCaptureService.EXTRA_FILE);
+                if (file != null) transcribeSystemAudioChunk(new File(file));
+            }
+        }
+    };
     private final Runnable saveTranscriptRunnable = () -> {
         String snapshot = transcript.toString();
         saveInternalTextAsync(TRANSCRIPT_FILE, snapshot);
@@ -225,6 +264,10 @@ public class MainActivity extends Activity {
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        IntentFilter systemAudioFilter = new IntentFilter();
+        systemAudioFilter.addAction(SystemAudioCaptureService.ACTION_STATUS);
+        systemAudioFilter.addAction(SystemAudioCaptureService.ACTION_CHUNK);
+        ContextCompat.registerReceiver(this, systemAudioReceiver, systemAudioFilter, ContextCompat.RECEIVER_NOT_EXPORTED);
         prefs.edit().remove("apiKey").apply();
         activeSpeaker = normalizeSpeaker(prefs.getString("speaker", "考官"));
         migrateLegacyText();
@@ -278,24 +321,55 @@ public class MainActivity extends Activity {
         TextView v = new TextView(this); v.setText(text); v.setTextSize(size); v.setTextColor(color);
         v.setFontFeatureSettings("kern"); v.setPadding(0, dp(2), 0, dp(2)); return v;
     }
-    private LinearLayout section() { LinearLayout l = new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); l.setPadding(dp(18), dp(14), dp(18), dp(14)); return l; }
-    private Button button(String text) { Button b = new Button(this); b.setText(text); b.setTextColor(Color.WHITE); b.setTextSize(14); b.setAllCaps(false); b.setBackgroundColor(Color.rgb(13,116,110)); b.setMinHeight(dp(44)); return b; }
+    private LinearLayout section() {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        l.setPadding(dp(18), dp(16), dp(18), dp(16));
+        GradientDrawable background = new GradientDrawable();
+        background.setColor(Color.WHITE);
+        background.setCornerRadius(dp(16));
+        l.setBackground(background);
+        l.setElevation(dp(2));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.setMargins(0, dp(8), 0, dp(8));
+        l.setLayoutParams(params);
+        return l;
+    }
+    private Button button(String text) {
+        Button b = new Button(this);
+        b.setText(text); b.setTextColor(Color.WHITE); b.setTextSize(14); b.setAllCaps(false);
+        GradientDrawable background = new GradientDrawable();
+        background.setColor(Color.rgb(18, 104, 115)); background.setCornerRadius(dp(12));
+        b.setBackground(background); b.setMinHeight(dp(46)); b.setElevation(dp(1));
+        return b;
+    }
+    private void buttonColor(Button button, int color) {
+        GradientDrawable background = new GradientDrawable();
+        background.setColor(color); background.setCornerRadius(dp(12));
+        button.setBackground(background);
+    }
 
     private void buildUi() {
-        mainScroll = new ScrollView(this); mainScroll.setBackgroundColor(Color.rgb(247,249,248)); mainScroll.setFitsSystemWindows(true);
+        mainScroll = new ScrollView(this); mainScroll.setBackgroundColor(Color.rgb(244,247,251)); mainScroll.setFitsSystemWindows(true);
         LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setPadding(dp(18), dp(18), dp(18), dp(28)); mainScroll.addView(root);
         root.setOnApplyWindowInsetsListener((view, insets) -> {
             view.setPadding(dp(18), dp(18) + insets.getSystemWindowInsetTop(), dp(18), dp(28) + insets.getSystemWindowInsetBottom());
             return insets;
         });
 
-        TextView eyebrow = label("DEFENSE COMPANION  /  REHEARSAL MODE", 11, Color.rgb(13,116,110)); eyebrow.setLetterSpacing(0f); root.addView(eyebrow);
-        TextView title = label("答辩伴答", 30, Color.rgb(23,34,45)); title.setTypeface(null, Typeface.BOLD); root.addView(title);
-        TextView intro = label("把课题资料放进来，现场只看考官问题和回答要点。适合答辩演练；正式答辩请先确认学校规则。", 14, Color.rgb(102,115,127)); intro.setPadding(0, dp(4), 0, dp(18)); root.addView(intro);
+        LinearLayout hero = new LinearLayout(this); hero.setOrientation(LinearLayout.VERTICAL); hero.setPadding(dp(20), dp(18), dp(20), dp(20));
+        GradientDrawable heroBackground = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[]{Color.rgb(19, 55, 79), Color.rgb(20, 119, 119)});
+        heroBackground.setCornerRadius(dp(20)); hero.setBackground(heroBackground); hero.setElevation(dp(3));
+        LinearLayout.LayoutParams heroParams = new LinearLayout.LayoutParams(-1, -2); heroParams.setMargins(0, 0, 0, dp(10)); hero.setLayoutParams(heroParams);
+        TextView eyebrow = label("DEFENSE COMPANION  /  LIVE REHEARSAL", 11, Color.rgb(190, 231, 226)); eyebrow.setLetterSpacing(.08f); hero.addView(eyebrow);
+        TextView title = label("答辩伴答", 30, Color.WHITE); title.setTypeface(null, Typeface.BOLD); title.setPadding(0, dp(4), 0, 0); hero.addView(title);
+        TextView intro = label("资料先入库，现场只看问题、依据和能直接说出口的回答。", 14, Color.rgb(224, 244, 242)); intro.setPadding(0, dp(4), 0, 0); hero.addView(intro);
+        root.addView(hero);
 
         LinearLayout statusBar = section(); statusBar.setBackgroundColor(Color.rgb(226,242,239));
         status = label("准备就绪 · 尚未开始收音", 14, Color.rgb(7,81,78)); status.setTypeface(null, Typeface.BOLD); statusBar.addView(status);
-        TextView hint = label("建议：让手机靠近答辩桌中央。本应用只能在前台使用 Android 麦克风；不能后台读取小V帮记的内部转写流。", 12, Color.rgb(7,81,78)); hint.setPadding(0, dp(5), 0, 0); statusBar.addView(hint); root.addView(statusBar);
+        TextView hint = label("麦克风与系统音频都需要 Android 授权；系统音频捕获时会保留前台通知，目标应用若禁止播放捕获会明确提示。", 12, Color.rgb(7,81,78)); hint.setPadding(0, dp(5), 0, 0); statusBar.addView(hint); root.addView(statusBar);
 
         LinearLayout docs = section(); TextView docsTitle = label("01  课题资料", 18, Color.rgb(23,34,45)); docsTitle.setTypeface(null, Typeface.BOLD); docs.addView(docsTitle);
         TextView docsHint = label("支持 PDF / DOCX / Markdown / TXT。文字和页码/章节标记只保存在本机；也可从小V帮记分享已生成的转写文本进来复盘。", 13, Color.rgb(102,115,127)); docs.addView(docsHint);
@@ -338,23 +412,31 @@ public class MainActivity extends Activity {
         autoAnswerToggle.setOnCheckedChangeListener((button, checked) ->
                 prefs.edit().putBoolean("autoAnswer", checked).apply());
         live.addView(autoAnswerToggle);
+        LinearLayout audioModes = new LinearLayout(this); audioModes.setGravity(Gravity.CENTER_VERTICAL); audioModes.setPadding(0, dp(10), 0, 0);
+        listeningButton = button("麦克风收音"); listeningButton.setOnClickListener(v -> toggleListening());
+        audioModes.addView(listeningButton, new LinearLayout.LayoutParams(0, dp(48), 1));
+        systemAudioButton = button("开启系统音频"); buttonColor(systemAudioButton, Color.rgb(35, 92, 121));
+        systemAudioButton.setOnClickListener(v -> toggleSystemAudio());
+        LinearLayout.LayoutParams systemAudioLp = new LinearLayout.LayoutParams(0, dp(48), 1); systemAudioLp.setMargins(dp(10), 0, 0, 0);
+        audioModes.addView(systemAudioButton, systemAudioLp);
+        live.addView(audioModes);
+        TextView audioHint = label("系统音频：Android 10+ 需要一次性授权；部分会议、通话、DRM 或应用会禁止播放捕获。开启后以 4 秒片段送到你配置的音频转写接口。", 12, Color.rgb(102,115,127)); audioHint.setPadding(0, dp(6), 0, 0); live.addView(audioHint);
         LinearLayout controls = new LinearLayout(this); controls.setGravity(Gravity.CENTER_VERTICAL); controls.setPadding(0, dp(10), 0, 0);
-        listeningButton = button("开始收音"); listeningButton.setOnClickListener(v -> toggleListening()); controls.addView(listeningButton, new LinearLayout.LayoutParams(0, dp(48), 1));
         generateButton = button("生成回答"); generateButton.setOnClickListener(v -> handleAnswerButton()); LinearLayout.LayoutParams askLp = new LinearLayout.LayoutParams(0, dp(48), 1); askLp.setMargins(dp(10),0,0,0); controls.addView(generateButton, askLp); live.addView(controls); root.addView(live);
         LinearLayout transcriptControls = new LinearLayout(this); transcriptControls.setPadding(0, dp(8), 0, 0);
-        Button pasteTranscript = button("粘贴小V转写"); pasteTranscript.setBackgroundColor(Color.rgb(71,99,113)); pasteTranscript.setOnClickListener(v -> importClipboardTranscript());
+        Button pasteTranscript = button("粘贴小V转写"); buttonColor(pasteTranscript, Color.rgb(71,99,113)); pasteTranscript.setOnClickListener(v -> importClipboardTranscript());
         transcriptControls.addView(pasteTranscript, new LinearLayout.LayoutParams(0, dp(44), 1));
-        Button export = button("分享转写记录"); export.setBackgroundColor(Color.rgb(71,99,113));
+        Button export = button("分享转写记录"); buttonColor(export, Color.rgb(71,99,113));
         export.setOnClickListener(v -> shareTranscript()); LinearLayout.LayoutParams exportLp = new LinearLayout.LayoutParams(0, dp(44), 1); exportLp.setMargins(dp(8), 0, 0, 0); transcriptControls.addView(export, exportLp);
         live.addView(transcriptControls);
-        Button clear = button("清空本机记录"); clear.setBackgroundColor(Color.rgb(198,90,98)); clear.setOnClickListener(v -> confirmClearLocalData()); live.addView(clear);
+        Button clear = button("清空本机记录"); buttonColor(clear, Color.rgb(198,90,98)); clear.setOnClickListener(v -> confirmClearLocalData()); live.addView(clear);
 
         LinearLayout answer = section(); TextView answerTitle = label("03  回答建议", 18, Color.rgb(23,34,45)); answerTitle.setTypeface(null, Typeface.BOLD); answer.addView(answerTitle);
         answerContextText = label("尚未生成回答", 12, Color.rgb(71,99,113));
         answerContextText.setPadding(0, dp(4), 0, dp(2));
         answer.addView(answerContextText);
         stopAnswerButton = button("停止当前回答");
-        stopAnswerButton.setBackgroundColor(Color.rgb(198,90,98));
+        buttonColor(stopAnswerButton, Color.rgb(198,90,98));
         stopAnswerButton.setVisibility(View.GONE);
         stopAnswerButton.setOnClickListener(v -> stopAnswerAndExplain());
         LinearLayout.LayoutParams stopLp = new LinearLayout.LayoutParams(-1, dp(44));
@@ -362,15 +444,15 @@ public class MainActivity extends Activity {
         answer.addView(stopAnswerButton, stopLp);
         answerText = label("识别到考官问题后，点“生成回答”。答案会优先引用你导入的课题资料；没有配置模型时，会先给出本地结构化提纲。", 15, Color.rgb(23,34,45)); answerText.setMinHeight(dp(150)); answerText.setPadding(dp(14), dp(14), dp(14), dp(14)); answerText.setBackgroundColor(Color.WHITE); answerText.setTextIsSelectable(true); answer.addView(answerText);
         LinearLayout answerActions = new LinearLayout(this);
-        Button copyAnswer = button("复制回答要点"); copyAnswer.setBackgroundColor(Color.rgb(71,99,113)); copyAnswer.setOnClickListener(v -> copyAnswer()); answerActions.addView(copyAnswer, new LinearLayout.LayoutParams(0, dp(44), 1));
-        localAnswerButton = button("本机应急回答"); localAnswerButton.setBackgroundColor(Color.rgb(71,99,113)); localAnswerButton.setOnClickListener(v -> generateLocalAnswer());
+        Button copyAnswer = button("复制回答要点"); buttonColor(copyAnswer, Color.rgb(71,99,113)); copyAnswer.setOnClickListener(v -> copyAnswer()); answerActions.addView(copyAnswer, new LinearLayout.LayoutParams(0, dp(44), 1));
+        localAnswerButton = button("本机应急回答"); buttonColor(localAnswerButton, Color.rgb(71,99,113)); localAnswerButton.setOnClickListener(v -> generateLocalAnswer());
         LinearLayout.LayoutParams localLp = new LinearLayout.LayoutParams(0, dp(44), 1); localLp.setMargins(dp(8), 0, 0, 0); answerActions.addView(localAnswerButton, localLp);
         answer.addView(answerActions); root.addView(answer);
         LinearLayout taskActions = new LinearLayout(this); taskActions.setPadding(0, dp(8), 0, 0);
-        Button summaryButton = button("总结当前对话"); summaryButton.setBackgroundColor(Color.rgb(71,99,113));
+        Button summaryButton = button("总结当前对话"); buttonColor(summaryButton, Color.rgb(71,99,113));
         summaryButton.setOnClickListener(v -> generateTaskAnswer("summary"));
         taskActions.addView(summaryButton, new LinearLayout.LayoutParams(0, dp(44), 1));
-        Button followUpButton = button("生成追问"); followUpButton.setBackgroundColor(Color.rgb(71,99,113));
+        Button followUpButton = button("生成追问"); buttonColor(followUpButton, Color.rgb(71,99,113));
         followUpButton.setOnClickListener(v -> generateTaskAnswer("followup"));
         LinearLayout.LayoutParams followLp = new LinearLayout.LayoutParams(0, dp(44), 1); followLp.setMargins(dp(8), 0, 0, 0); taskActions.addView(followUpButton, followLp);
         answer.addView(taskActions);
@@ -380,7 +462,7 @@ public class MainActivity extends Activity {
         TextView setHint = label("支持 HTTPS 的 OpenAI 兼容接口。长文档会按当前问题检索相关原文，不截掉后半部分。问题或转写更新会使旧回答失效；留空可用本地提纲。API Key 只在本次运行期间使用。", 13, Color.rgb(102,115,127)); settings.addView(setHint);
         endpointInput = field("接口地址（例如 https://api.openai.com/v1/chat/completions）", prefs.getString("endpoint", "")); settings.addView(endpointInput);
         modelInput = field("模型名称（例如 gpt-4o-mini）", prefs.getString("model", "gpt-4o-mini")); settings.addView(modelInput);
-        Button providerPreset = button("选择模型服务预设"); providerPreset.setBackgroundColor(Color.rgb(71,99,113));
+        Button providerPreset = button("选择模型服务预设"); buttonColor(providerPreset, Color.rgb(71,99,113));
         providerPreset.setOnClickListener(v -> showProviderPresets());
         settings.addView(providerPreset);
         apiKeyInput = field("API Key（仅本次运行使用，不会保存）", "");
@@ -388,6 +470,8 @@ public class MainActivity extends Activity {
         apiKeyInput.setAutofillHints((String[]) null);
         apiKeyInput.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         settings.addView(apiKeyInput);
+        audioEndpointInput = field("音频转写接口（留空则使用上面的接口）", prefs.getString("audioEndpoint", "")); settings.addView(audioEndpointInput);
+        audioModelInput = field("音频模型（例如 whisper-1）", prefs.getString("audioModel", "whisper-1")); settings.addView(audioModelInput);
         CheckBox showKey = new CheckBox(this); showKey.setText("显示 API Key"); showKey.setTextSize(13); showKey.setTextColor(Color.rgb(23,34,45)); settings.addView(showKey);
         showKey.setOnCheckedChangeListener((button, checked) -> {
             int selection = apiKeyInput.getSelectionEnd();
@@ -418,8 +502,8 @@ public class MainActivity extends Activity {
             }
         });
         settings.addView(englishRecognitionToggle);
-        Button save = button("保存设置"); save.setOnClickListener(v -> { prefs.edit().putString("endpoint", endpointInput.getText().toString().trim()).putString("model", modelInput.getText().toString().trim()).putBoolean("streaming", streamingToggle.isChecked()).remove("apiKey").apply(); Toast.makeText(this, "接口与模型设置已保存 · Key 仅本次运行有效", Toast.LENGTH_SHORT).show(); }); settings.addView(save);
-        Button update = button("检查 GitHub 更新"); update.setBackgroundColor(Color.rgb(71,99,113)); update.setOnClickListener(v -> checkGithubUpdate(update)); settings.addView(update); root.addView(settings);
+        Button save = button("保存设置"); save.setOnClickListener(v -> { prefs.edit().putString("endpoint", endpointInput.getText().toString().trim()).putString("model", modelInput.getText().toString().trim()).putString("audioEndpoint", audioEndpointInput.getText().toString().trim()).putString("audioModel", audioModelInput.getText().toString().trim()).putBoolean("streaming", streamingToggle.isChecked()).remove("apiKey").apply(); Toast.makeText(this, "接口与模型设置已保存 · Key 仅本次运行有效", Toast.LENGTH_SHORT).show(); }); settings.addView(save);
+        Button update = button("检查 GitHub 更新"); buttonColor(update, Color.rgb(71,99,113)); update.setOnClickListener(v -> checkGithubUpdate(update)); settings.addView(update); root.addView(settings);
 
         TextView privacy = label("隐私提示  ·  本应用需保持前台才能持续收音；不保存原始录音，转写稿和资料写入应用私有目录，并关闭云备份。Android 语音识别可能由系统服务处理；配置云端模型时，近期对话和相关资料片段会发送到该服务。", 12, Color.rgb(102,115,127)); privacy.setPadding(0, dp(15), 0, 0); root.addView(privacy);
         setContentView(mainScroll);
@@ -443,7 +527,14 @@ public class MainActivity extends Activity {
         });
     }
 
-    private EditText field(String hint, String value) { EditText e = new EditText(this); e.setHint(hint); e.setText(value); e.setTextSize(14); e.setSingleLine(true); e.setPadding(dp(12), dp(3), dp(12), dp(3)); LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(50)); lp.setMargins(0, dp(8), 0, 0); e.setLayoutParams(lp); return e; }
+    private EditText field(String hint, String value) {
+        EditText e = new EditText(this); e.setHint(hint); e.setText(value); e.setTextSize(14); e.setSingleLine(true);
+        e.setTextColor(Color.rgb(23, 34, 45)); e.setHintTextColor(Color.rgb(145, 157, 166));
+        e.setPadding(dp(14), dp(3), dp(14), dp(3));
+        GradientDrawable background = new GradientDrawable(); background.setColor(Color.rgb(247, 249, 251)); background.setCornerRadius(dp(10));
+        e.setBackground(background);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(50)); lp.setMargins(0, dp(8), 0, 0); e.setLayoutParams(lp); return e;
+    }
     private void setStatus(String text) { if (status != null) status.setText(text); }
 
     private void checkGithubUpdate(Button updateButton) {
@@ -582,10 +673,7 @@ public class MainActivity extends Activity {
         startActivityForResult(intent, FILE_REQUEST);
     }
 
-    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode != FILE_REQUEST || resultCode != RESULT_OK || data == null) return;
-        Uri uri = data.getData();
+    private void importDocument(Uri uri) {
         if (uri == null) return;
         final long generation = ++importGeneration;
         String name = fileName(uri);
@@ -661,6 +749,18 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onNewIntent(Intent intent) { super.onNewIntent(intent); setIntent(intent); acceptSharedTranscript(intent); }
+
+    @Override protected void onResume() {
+        super.onResume();
+        drainPendingSystemAudioChunks();
+    }
+
+    private void drainPendingSystemAudioChunks() {
+        File cache = getCacheDir();
+        File[] files = cache == null ? null : cache.listFiles((dir, name) -> name.startsWith("system-audio-") && name.endsWith(".wav"));
+        if (files == null) return;
+        for (File file : files) transcribeSystemAudioChunk(file);
+    }
     private void acceptSharedTranscript(Intent intent) {
         if (intent == null || !Intent.ACTION_SEND.equals(intent.getAction())) return;
         CharSequence shared = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
@@ -1064,8 +1164,143 @@ public class MainActivity extends Activity {
         startListening();
     }
 
+    private void toggleSystemAudio() {
+        if (systemAudioListening) {
+            stopSystemAudio();
+            return;
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            setStatus("系统音频捕获需要 Android 10（API 29）或更高版本 · 可继续使用麦克风");
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            waitingForNotificationPermission = true;
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATION_REQUEST);
+            setStatus("需要通知权限来显示系统音频前台服务状态");
+            return;
+        }
+        MediaProjectionManager manager = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
+        if (manager == null) {
+            setStatus("当前设备没有系统音频授权服务 · 可继续使用麦克风");
+            return;
+        }
+        setStatus("请在系统弹窗中允许捕获播放音频 · 这是 Android 的必要授权");
+        startActivityForResult(manager.createScreenCaptureIntent(), SYSTEM_AUDIO_REQUEST);
+    }
+
+    private void startSystemAudio(int resultCode, Intent data) {
+        Intent service = new Intent(this, SystemAudioCaptureService.class)
+                .setAction(SystemAudioCaptureService.ACTION_START)
+                .putExtra(SystemAudioCaptureService.EXTRA_RESULT_CODE, resultCode)
+                .putExtra(SystemAudioCaptureService.EXTRA_RESULT_DATA, data);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(service);
+        else startService(service);
+        systemAudioListening = true;
+        systemAudioButton.setText("停止系统音频");
+        setStatus("系统音频授权已提交 · 等待捕获播放流");
+    }
+
+    private void stopSystemAudio() {
+        stopService(new Intent(this, SystemAudioCaptureService.class));
+        systemAudioListening = false;
+        if (systemAudioButton != null) systemAudioButton.setText("开启系统音频");
+        setStatus("已停止系统音频捕获 · 麦克风路径仍可单独使用");
+    }
+
+    private void transcribeSystemAudioChunk(File wavFile) {
+        if (wavFile == null || !wavFile.isFile()) return;
+        if (!audioChunksInFlight.add(wavFile.getAbsolutePath())) return;
+        String endpoint = audioEndpointInput == null ? "" : audioEndpointInput.getText().toString().trim();
+        if (endpoint.isEmpty() && endpointInput != null) endpoint = endpointInput.getText().toString().trim();
+        if (endpoint.isEmpty()) {
+            setStatus("已捕获系统音频片段 · 请填写兼容 OpenAI 音频转写的接口后再回到本页重试");
+            audioChunksInFlight.remove(wavFile.getAbsolutePath());
+            return;
+        }
+        final String transcriptionEndpoint = endpoint;
+        final String transcriptionKey = apiKeyInput == null ? "" : apiKeyInput.getText().toString().trim();
+        final String transcriptionModel = audioModelInput == null ? "whisper-1" : audioModelInput.getText().toString().trim();
+        if (!ModelEndpoint.isSafe(transcriptionEndpoint, transcriptionKey, BuildConfig.DEBUG)) {
+            setStatus("音频转写接口地址无效，或携带 API Key 时没有使用 HTTPS");
+            audioChunksInFlight.remove(wavFile.getAbsolutePath());
+            return;
+        }
+        try {
+            audioTranscriptionExecutor.execute(() -> {
+            try {
+                String transcriptText = requestAudioTranscript(transcriptionEndpoint, transcriptionKey, transcriptionModel, wavFile);
+                if (!transcriptText.trim().isEmpty()) {
+                    // Playback capture represents the remote/other-app side of
+                    // the conversation; keep it separate from the microphone
+                    // speaker toggle so it can trigger the question detector.
+                    runOnUiThread(() -> commitFinalSpeech("考官", transcriptText));
+                }
+                wavFile.delete();
+            } catch (Exception e) {
+                runOnUiThread(() -> setStatus("系统音频已捕获，但转写失败 · 音频片段已保留，检查接口后回到本页重试 · " + safeMessage(e)));
+            } finally {
+                // Keep failed chunks for an explicit retry after the user fixes
+                // the endpoint or network. Successful chunks are removed below.
+                audioChunksInFlight.remove(wavFile.getAbsolutePath());
+            }
+            });
+        } catch (RejectedExecutionException ignored) {
+            audioChunksInFlight.remove(wavFile.getAbsolutePath());
+            wavFile.delete();
+        }
+    }
+
+    private String requestAudioTranscript(String endpoint, String key, String model, File wavFile) throws Exception {
+        String base = endpoint.trim();
+        if (base.endsWith("/chat/completions")) base = base.substring(0, base.length() - "/chat/completions".length());
+        while (base.endsWith("/")) base = base.substring(0, base.length() - 1);
+        String url = base.endsWith("/audio/transcriptions") ? base : base + "/audio/transcriptions";
+        HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
+        connection.setRequestMethod("POST");
+        connection.setConnectTimeout(0); connection.setReadTimeout(0); connection.setDoOutput(true);
+        String boundary = "----DefenseAssistant" + System.nanoTime();
+        connection.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
+        if (!key.isEmpty()) connection.setRequestProperty("Authorization", "Bearer " + key);
+        try (OutputStream output = connection.getOutputStream(); FileInputStream input = new FileInputStream(wavFile)) {
+            writeMultipartField(output, boundary, "model", model.isEmpty() ? "whisper-1" : model);
+            output.write(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\nContent-Type: audio/wav\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+            byte[] buffer = new byte[8192]; int read;
+            while ((read = input.read(buffer)) != -1) output.write(buffer, 0, read);
+            output.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
+        }
+        int code = connection.getResponseCode();
+        InputStream responseStream = code >= 200 && code < 300 ? connection.getInputStream() : connection.getErrorStream();
+        if (responseStream == null) throw new IllegalStateException("音频转写接口没有返回内容");
+        ByteArrayOutputStream output = new ByteArrayOutputStream(); byte[] buffer = new byte[4096]; int read;
+        while ((read = responseStream.read(buffer)) != -1) output.write(buffer, 0, read);
+        String response = new String(output.toByteArray(), StandardCharsets.UTF_8);
+        if (code < 200 || code >= 300) throw new IllegalStateException("HTTP " + code + ": " + response.substring(0, Math.min(240, response.length())));
+        JSONObject json = new JSONObject(response);
+        return json.optString("text", "").trim();
+    }
+
+    private void writeMultipartField(OutputStream output, String boundary, String name, String value) throws Exception {
+        output.write(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + name + "\"\r\n\r\n" + value + "\r\n").getBytes(StandardCharsets.UTF_8));
+    }
+
+    private String safeMessage(Exception error) {
+        String message = error == null ? "" : error.getMessage();
+        return message == null || message.trim().isEmpty() ? "未知错误" : message;
+    }
+
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == NOTIFICATION_REQUEST) {
+            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED && waitingForNotificationPermission) {
+                waitingForNotificationPermission = false;
+                toggleSystemAudio();
+            } else {
+                waitingForNotificationPermission = false;
+                setStatus("未获得通知权限 · 系统音频服务无法可靠显示前台状态");
+            }
+            return;
+        }
         if (requestCode != AUDIO_REQUEST) return;
         if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
             startListening();
@@ -1073,6 +1308,19 @@ public class MainActivity extends Activity {
             setStatus("未获得麦克风权限 · 可继续使用小V转写分享导入");
             Toast.makeText(this, "麦克风权限未开启", Toast.LENGTH_SHORT).show();
         }
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == SYSTEM_AUDIO_REQUEST) {
+            if (resultCode == RESULT_OK && data != null) startSystemAudio(resultCode, data);
+            else setStatus("你取消了系统音频授权 · 可继续使用麦克风");
+            return;
+        }
+        if (requestCode != FILE_REQUEST || resultCode != RESULT_OK || data == null) return;
+        Uri uri = data.getData();
+        if (uri == null) return;
+        importDocument(uri);
     }
 
     private void startListening() {
@@ -1869,6 +2117,8 @@ public class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         importGeneration++;
+        if (systemAudioListening) stopSystemAudio();
+        try { unregisterReceiver(systemAudioReceiver); } catch (Exception ignored) { }
         saveTranscriptNow();
         saveQuestionNow();
         AnswerRequest request = activeAnswerRequest;
@@ -1876,6 +2126,7 @@ public class MainActivity extends Activity {
         if (request != null) request.cancel();
         answerEpoch.invalidate();
         storageExecutor.shutdown();
+        audioTranscriptionExecutor.shutdownNow();
         listening = false;
         handler.removeCallbacksAndMessages(null);
         getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);

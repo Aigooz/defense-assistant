@@ -1,7 +1,7 @@
 plugins { id 'com.android.application' }
 
 android { namespace 'com.defense.assistant'; compileSdk 36
-    defaultConfig { applicationId 'com.defense.assistant'; minSdk 26; targetSdk 36; versionCode 7; versionName '0.4.2' }
+    defaultConfig { applicationId 'com.defense.assistant'; minSdk 26; targetSdk 36; versionCode 8; versionName '0.5.0' }
     buildFeatures { buildConfig true }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
@@ -33,6 +33,7 @@ android { namespace 'com.defense.assistant'; compileSdk 36
 }
 
 dependencies {
+    implementation 'androidx.core:core:1.13.1'
     // Android-compatible PDF text extraction. The app still falls back to a
     // clear error when a scanned/image-only PDF has no text layer.
     implementation 'com.tom-roush:pdfbox-android:2.0.27.0'
