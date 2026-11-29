@@ -1,8 +1,12 @@
 plugins { id 'com.android.application' }
 
-android { namespace 'com.defense.assistant'; compileSdk 35
-    defaultConfig { applicationId 'com.defense.assistant'; minSdk 26; targetSdk 35; versionCode 3; versionName '0.2.1' }
+android { namespace 'com.defense.assistant'; compileSdk 36
+    defaultConfig { applicationId 'com.defense.assistant'; minSdk 26; targetSdk 36; versionCode 4; versionName '0.3.0' }
     buildFeatures { buildConfig true }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
 
     signingConfigs {
         release {
@@ -22,4 +26,12 @@ android { namespace 'com.defense.assistant'; compileSdk 35
             signingConfig signingConfigs.release
         }
     }
+
+    testOptions {
+        unitTests.returnDefaultValues = true
+    }
+}
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
 }

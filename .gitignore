@@ -8,4 +8,9 @@ local.properties
 *.keystore
 *.jks
 app/release/
+ui-*.xml
+race*.png
+*.apk
+*.aab
+*.sha256
 

@@ -1,35 +1,91 @@
 # 答辩伴答
 
-Android-first defense rehearsal assistant for importing thesis materials, transcribing foreground speech, importing vivo 小V帮记 shared transcripts, and generating grounded answer outlines.
+面向 Android 手机端的答辩演练助手。导入课题资料后，应用可接收小V帮记的分享或剪贴板转写，也可以在前台调用 Android 系统语音识别，标记考官/本人发言，并根据当前问题整理回答建议。
 
-## Current capabilities
+GitHub：<https://github.com/Aigooz/defense-assistant>
 
-- Import TXT and DOCX thesis content locally.
-- Foreground Android speech recognition with manual examiner/student speaker mode.
-- Import 小V帮记 text through Android Share; labeled turns such as `老师提问：` and `学生回答：` are normalized when present.
-- Optional OpenAI-compatible answer endpoint, with local outline fallback.
-- Optional SSE streaming output. New questions, new speech, changed materials, and backgrounding invalidate old answers and streamed chunks.
-- GitHub Releases update check. The app opens the APK asset from the latest public release for user-confirmed installation.
+当前版本：`v0.3.0`。最低 Android 8.0（API 26），目标 Android 16（API 36）。
 
-## Important limits
+## 当前能力
 
-vivo 小V帮记 does not expose a verified public third-party realtime transcript API to this app. The integration is therefore Share-based, not an internal live-stream hook. Android speaker diarization is not guaranteed; use the speaker buttons or trusted labels from the imported transcript.
+- 导入 TXT 和 DOCX，正文保存在应用私有目录，不写回原文档。
+- 课题资料默认最多保存 50 万字符；超过上限时界面会明确提示，不会静默截断。
+- 长文档按当前问题检索相关段落，并同时保留资料开头；回答不再只使用文档前几千字。
+- 支持 Android 分享导入小V帮记文本，也支持“粘贴小V转写”。
+- 识别“老师/考官/答辩老师/学生/本人”等常见说话人标签，并提取最近的考官问题。
+- 同一个考官回合中的连续多行追问会保留，避免只回答最后一小句。
+- 前台持续使用 Android 语音识别，可手动切换“考官提问/我的回答”；系统语音服务出现临时错误时会退避重试。
+- 自动回答只对较明确的问句触发，并留有停顿确认时间。手动修改问题会取消尚未触发的自动回答，不会覆盖人工修正。
+- 未配置模型时提供本地资料提纲；兼容 OpenAI Chat Completions 接口，云端请求失败时自动回退到本地提纲。
+- 接口返回空白内容也视为失败并切换到本地提纲，不会显示“生成成功”却留下空白回答。
+- 流式输出按约 60ms 合并刷新，但不会逐段抢走用户的滚动位置；回答区内始终有可点的“停止当前回答”。
+- 回答区标明当前答案对应的考官问题；相同识别结果不会重复触发自动回答，问题框被改乱后仍能确认答案是否对应当前问题。
+- 新发言会立即取消仍在生成的云端流和本地提纲，不能让旧请求覆盖新状态；学生开始作答时，已经完成的回答会保留供参考，新考官发言、改题或导入新资料后才会宣布旧答案失效。
+- API Key 默认隐藏，只在当前进程内使用；携带 Key 的接口必须使用 HTTPS。
+- 关闭 Android 云备份和设备迁移，资料与转写不会随系统备份上传。
+- 应用内检查 GitHub Releases，并打开最新 APK 下载地址；不会静默安装更新。
+- 应用网络请求和 Gradle wrapper 均未设置应用层 30 秒超时。实际连接仍受 Android、系统网络栈和服务器行为约束。
+- 点“停止回答”后，迟到或正在读取的旧流不能继续写回；尚未收到正文时会明确显示“已停止”，而不是把连接提示当作回答。
+- 停止时会读取流缓冲里已到达但尚未刷到屏幕的最后一个分片；保留的部分回答仍标明原始考题，避免答案与当前问题错位。
+- GitHub API 不可用时，更新检查会退回直接打开 Releases 页面，仍可手动获取最新 APK。
 
-## Build locally
+## 小V帮记的接入边界
+
+vivo 小V帮记目前没有向本应用提供已验证的公开实时转写 API。因此本项目**不能**在后台直接读取小V的内部转写流，也不能实现真正的“全局实时接入”。
+
+当前可用方式是：
+
+1. 在小V帮记完成或得到一段转写后，通过 Android 分享发送到“答辩伴答”。
+2. 复制转写文字，在应用内点“粘贴小V转写”。
+
+这两种方式都能把带说话人标签的文本导入，并核对考官问题。Android 端的麦克风连续识别仍是另一条独立路径，应用需要保持前台。
+
+## 已知限制
+
+- Android 不保证提供说话人分离。没有可靠标签时，需要手动点“考官提问/我的回答”。
+- 系统语音识别可能依赖手机厂商服务或网络；隐私提示中会说明这一点。
+- 连续收音依赖 Android 的 `SpeechRecognizer`。不同厂商在静音超时、断线恢复和长时识别上的行为并不一致，模拟器通过不代表你的真机麦克风链路可用。
+- OCR、PDF、旧版 `.doc` 尚未支持，请使用 TXT 或 `.docx`。
+- 本地模式生成的是基于原文片段的结构化提纲，不生成未经资料支持的事实。
+- 尚未使用用户的真实 API Key、真实模型服务和正式答辩环境做质量证明；自动回答仍需要答辩前演练和人工核对。
+- 模型输出仍需本人核对。正式答辩前应确认学校关于电子设备和 AI 辅助工具的规则。
+
+## 答辩前实机验收
+
+发布包不是“装了就能保证识别正确”。正式使用前至少在一台实际手机、使用实际网络完成下面检查：
+
+1. 导入你的 TXT/DOCX，抽查资料末尾、表格和关键数据是否完整；超长文档应明确显示“超长部分未保存”。
+2. 从小V帮记分享一段带多个考官问题的转写，确认问题框保留同一考官回合的多行追问。
+3. 保持应用前台，分别录一段考官问题和一段本人回答；说话中途切换按钮不会把当前一句话拆给新说话人。
+4. 配置实际模型，开启流式回答并人为降低网速；在已出现部分文字时点“停止回答”，确认问题锚点仍正确、迟到内容不会重新出现。
+5. 在旧回答仍在输出时修改问题并重新生成；等待旧请求结束后，只应保留新问题的回答。
+6. 临时断网或填写一个不可用接口，确认最终会显示本地资料提纲而不是空白答案。
+7. 锁屏、切到小V、返回应用和连续收音 10 分钟，各检查一次语音服务和资料恢复情况。
+
+上述真机项未完成前，只能认为代码路径和模拟器路径通过，不能宣称所有 Android 手机均可用。
+
+## 本地验证
 
 ```powershell
-./gradlew assembleDebug
+./scripts/run-tests.ps1
+./gradlew.bat assembleDebug lintDebug :app:compileReleaseJavaWithJavac
 ```
 
-The release workflow is triggered by pushing a tag matching `v*`. It builds a signed APK from the GitHub Actions signing secrets and attaches it to the GitHub Release.
+`scripts/run-tests.ps1` 先编译单元测试，再通过 `JUnitCore` 直接执行。当前覆盖长文档后段检索、短文档完整性、说话人标签、中文问句判断、回答上下文失效、流式 UI 刷新竞态、DOCX 段落/表格和 XML 外部实体防护。
 
-## Updating
+Debug APK 输出：
 
-1. Make and test a change.
-2. Bump `versionCode` and `versionName` in `app/build.gradle`.
-3. Commit and push the change.
-4. Create and push a tag, for example `v0.3.0`.
-5. GitHub Actions publishes `defense-assistant-v0.3.0.apk` to the Release.
+```text
+app/build/outputs/apk/debug/app-debug.apk
+```
 
-The app's “检查 GitHub 更新” button reads the public latest Release API and opens that APK asset. It intentionally does not silently install updates.
+## 发布更新
+
+1. 修改并测试代码。
+2. 同步增加 `app/build.gradle` 中的 `versionCode`，更新 `versionName`。
+3. 提交并推送 `main`。
+4. 创建并推送与版本一致的标签，例如 `v0.3.0`。
+5. GitHub Actions 先运行测试和 Lint，再构建并校验签名、包名、版本、目标 SDK，发布 `defense-assistant-v0.3.0.apk` 和 SHA-256 文件。
+
+后续版本必须继续使用同一个 Android 签名密钥，否则手机会把它视为不同应用并拒绝原地升级。签名文件和密码只保存在本机及 GitHub Secrets，不进入仓库。
 
