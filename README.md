@@ -4,7 +4,7 @@
 
 GitHub：<https://github.com/Aigooz/defense-assistant>
 
-当前版本：`v0.5.0`。最低 Android 8.0（API 26），目标 Android 16（API 36）。
+当前版本：`v0.6.0`。最低 Android 8.0（API 26），目标 Android 16（API 36）。
 
 ## 当前能力
 
@@ -28,11 +28,12 @@ GitHub：<https://github.com/Aigooz/defense-assistant>
 - 新发言会立即取消仍在生成的云端流和本地提纲，不能让旧请求覆盖新状态；学生开始作答时，已经完成的回答会保留供参考，新考官发言、改题或导入新资料后才会宣布旧答案失效。
 - API Key 默认隐藏，只在当前进程内使用；携带 Key 的接口必须使用 HTTPS。
 - 关闭 Android 云备份和设备迁移，资料与转写不会随系统备份上传。
-- 应用内检查 GitHub Releases，并打开最新 APK 下载地址；不会静默安装更新。
+- 前台检查 GitHub Releases 后可在应用内查看版本说明并把 APK 加入 Android 下载管理器；下载通知显示进度，完成后发出“已下载，点击安装”通知，再进入 Android 系统安装确认，不会静默安装。
+- WorkManager 在设备联网时每 6 小时检查 GitHub Releases；发现新版本会发通知，点通知回应用查看说明并决定是否下载。Android 13+ 需要通知权限才能显示后台更新提醒。
 - 应用网络请求和 Gradle wrapper 均未设置应用层 30 秒超时。实际连接仍受 Android、系统网络栈和服务器行为约束。
 - 点“停止回答”后，迟到或正在读取的旧流不能继续写回；尚未收到正文时会明确显示“已停止”，而不是把连接提示当作回答。
 - 停止时会读取流缓冲里已到达但尚未刷到屏幕的最后一个分片；保留的部分回答仍标明原始考题，避免答案与当前问题错位。
-- GitHub API 不可用时，更新检查会退回直接打开 Releases 页面，仍可手动获取最新 APK。
+- GitHub API 不可用时，应用显示失败并提供重试按钮；也可单独打开 Releases 页面手动获取最新 APK。
 
 ## 小V帮记的接入边界
 
@@ -91,7 +92,7 @@ app/build/outputs/apk/debug/app-debug.apk
 2. 同步增加 `app/build.gradle` 中的 `versionCode`，更新 `versionName`。
 3. 提交并推送 `main`。
 4. 创建并推送与版本一致的标签，例如 `v0.3.0`。
-5. GitHub Actions 先运行测试和 Lint，再构建并校验签名、包名、版本、目标 SDK，发布 `defense-assistant-v0.3.0.apk` 和 SHA-256 文件。
+5. GitHub Actions 先运行测试和 Lint，再构建并校验签名、包名、版本、目标 SDK，发布 `defense-assistant-vX.Y.Z.apk` 和 SHA-256 文件。
 
 后续版本必须继续使用同一个 Android 签名密钥，否则手机会把它视为不同应用并拒绝原地升级。签名文件和密码只保存在本机及 GitHub Secrets，不进入仓库。
 

@@ -1,5 +1,13 @@
 # 更新记录
 
+## v0.6.0 - 2026-11-29
+
+- 更新检查现在在应用内展示 GitHub Release 版本说明，并使用 Android DownloadManager 直接从 GitHub 下载 APK。
+- 下载请求不设置应用层连接/读取超时或 30 秒熔断；下载进度由 Android 系统通知显示。
+- 下载完成后发出“已下载，点击安装”系统通知；首次安装更新时按系统要求开启“允许安装未知应用”，再点通知进入 Android 安装确认。
+- 增加 WorkManager 联网后台轮询，默认每 6 小时检查 GitHub Releases；发现新版本时发通知，点击回应用查看说明后再决定下载。
+- 后台通知权限被拒绝时不会记录已通知版本，之后仍可重新提醒；前台手动检查和下载不依赖后台通知权限。
+
 ## v0.5.0 - 2026-11-29
 
 - 新增真实的 Android 系统播放音频采集链路：`MediaProjection` 授权、`AudioPlaybackCaptureConfiguration`、前台服务、4 秒 WAV 分片和音频转写接口。

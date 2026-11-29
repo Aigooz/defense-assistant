@@ -4,6 +4,7 @@ import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.DownloadManager;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -43,6 +44,11 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.core.content.ContextCompat;
+import androidx.work.Constraints;
+import androidx.work.ExistingPeriodicWorkPolicy;
+import androidx.work.NetworkType;
+import androidx.work.PeriodicWorkRequest;
+import androidx.work.WorkManager;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -71,6 +77,7 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -94,6 +101,7 @@ public class MainActivity extends Activity {
     private static final String GITHUB_REPO = "Aigooz/defense-assistant";
     private static final String GITHUB_RELEASES_URL = "https://github.com/" + GITHUB_REPO + "/releases";
     private static final String GITHUB_LATEST_API = "https://api.github.com/repos/" + GITHUB_REPO + "/releases/latest";
+    private static final String UPDATE_WORK_NAME = "github-release-update-check";
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService storageExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService audioTranscriptionExecutor = Executors.newSingleThreadExecutor();
@@ -103,6 +111,7 @@ public class MainActivity extends Activity {
     private boolean listening = false;
     private boolean systemAudioListening = false;
     private boolean waitingForNotificationPermission = false;
+    private boolean requestingUpdateNotificationPermission = false;
     private String activeSpeaker = "考官";
     private String lastQuestion = "";
     private final StringBuilder transcript = new StringBuilder();
@@ -126,6 +135,7 @@ public class MainActivity extends Activity {
     private EditText audioModelInput;
     private SharedPreferences prefs;
     private Button generateButton;
+    private Button updateButton;
     private Button localAnswerButton;
     private Button stopAnswerButton;
     private CheckBox autoAnswerToggle;
@@ -276,6 +286,7 @@ public class MainActivity extends Activity {
         transcript.append(readInternalText(TRANSCRIPT_FILE, MAX_TRANSCRIPT_CHARS));
         String restoredQuestion = TranscriptParser.parse(transcript.toString()).candidateQuestion;
         buildUi();
+        handler.postDelayed(this::requestUpdateNotificationPermission, 1200L);
         if (!knowledge.isEmpty()) knowledgeText.setText(knowledgeSummary("已载入本机资料"));
         if (transcript.length() > 0) refreshLiveText("");
         String savedQuestion = prefs.getString("question", "").trim();
@@ -288,6 +299,12 @@ public class MainActivity extends Activity {
             setStatus("系统没有可用的语音识别服务，请先启用系统语音输入");
         }
         acceptSharedTranscript(getIntent());
+        scheduleBackgroundUpdateChecks();
+        if (getIntent() != null && getIntent().getBooleanExtra(UpdateWorker.EXTRA_CHECK_UPDATES, false)) {
+            handler.postDelayed(() -> {
+                if (updateButton != null) checkGithubUpdate(updateButton);
+            }, 500L);
+        }
     }
 
     private int dp(float value) { return (int) (value * getResources().getDisplayMetrics().density + .5f); }
@@ -503,7 +520,7 @@ public class MainActivity extends Activity {
         });
         settings.addView(englishRecognitionToggle);
         Button save = button("保存设置"); save.setOnClickListener(v -> { prefs.edit().putString("endpoint", endpointInput.getText().toString().trim()).putString("model", modelInput.getText().toString().trim()).putString("audioEndpoint", audioEndpointInput.getText().toString().trim()).putString("audioModel", audioModelInput.getText().toString().trim()).putBoolean("streaming", streamingToggle.isChecked()).remove("apiKey").apply(); Toast.makeText(this, "接口与模型设置已保存 · Key 仅本次运行有效", Toast.LENGTH_SHORT).show(); }); settings.addView(save);
-        Button update = button("检查 GitHub 更新"); buttonColor(update, Color.rgb(71,99,113)); update.setOnClickListener(v -> checkGithubUpdate(update)); settings.addView(update); root.addView(settings);
+        updateButton = button("检查 GitHub 更新"); buttonColor(updateButton, Color.rgb(71,99,113)); updateButton.setOnClickListener(v -> checkGithubUpdate(updateButton)); settings.addView(updateButton); root.addView(settings);
 
         TextView privacy = label("隐私提示  ·  本应用需保持前台才能持续收音；不保存原始录音，转写稿和资料写入应用私有目录，并关闭云备份。Android 语音识别可能由系统服务处理；配置云端模型时，近期对话和相关资料片段会发送到该服务。", 12, Color.rgb(102,115,127)); privacy.setPadding(0, dp(15), 0, 0); root.addView(privacy);
         setContentView(mainScroll);
@@ -585,9 +602,14 @@ public class MainActivity extends Activity {
                 if (tag.isEmpty()) throw new IllegalStateException("Release 没有版本号");
                 final String result;
                 final String targetUrl;
+                final String releaseNotes = release.optString("body", "");
+                final String releaseTag = tag;
+                final String releaseApkUrl = downloadUrl;
+                final String releaseHtmlUrl = releaseUrl;
+                final String releaseName = name;
                 if (isNewerVersion(tag, BuildConfig.VERSION_NAME)) {
                     targetUrl = downloadUrl.isEmpty() ? releaseUrl : downloadUrl;
-                    result = "发现新版本 " + name + " · 点击按钮打开 GitHub 下载";
+                    result = "发现新版本 " + name + " · 可在应用内加入 GitHub 下载队列";
                 } else {
                     targetUrl = "";
                     result = "当前已是最新版本 " + BuildConfig.VERSION_NAME + " · GitHub Releases 已连接";
@@ -596,7 +618,14 @@ public class MainActivity extends Activity {
                     updateButton.setEnabled(true);
                     if (!targetUrl.isEmpty()) {
                         updateButton.setText("下载 GitHub 更新");
-                        updateButton.setOnClickListener(v -> openUrl(targetUrl));
+                        updateButton.setOnClickListener(v -> {
+                            if (releaseApkUrl.isEmpty()) {
+                                openUrl(releaseHtmlUrl);
+                            } else {
+                                enqueueGithubDownload(releaseApkUrl, releaseTag, updateButton);
+                            }
+                        });
+                        showUpdateDialog(releaseName, releaseTag, releaseNotes, releaseApkUrl, releaseHtmlUrl, updateButton);
                     } else {
                         updateButton.setText("当前已是最新 " + BuildConfig.VERSION_NAME);
                     }
@@ -606,12 +635,80 @@ public class MainActivity extends Activity {
                 final String result = "GitHub 更新检查失败：" + ex.getMessage();
                 runOnUiThread(() -> {
                     updateButton.setEnabled(true);
-                    updateButton.setText("打开 GitHub Releases");
-                    updateButton.setOnClickListener(v -> openUrl(GITHUB_RELEASES_URL));
-                    setStatus(result);
+                    updateButton.setText("重试 GitHub 更新");
+                    updateButton.setOnClickListener(v -> checkGithubUpdate(updateButton));
+                    setStatus(result + " · 没有设置应用层超时，网络恢复后可重试");
                 });
             }
         }, "github-update-check").start();
+    }
+
+    private void requestUpdateNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestingUpdateNotificationPermission = true;
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATION_REQUEST);
+        }
+    }
+
+    private void showUpdateDialog(String name, String tag, String notes, String apkUrl,
+                                  String releaseUrl, Button updateButton) {
+        String text = notes == null ? "" : notes.trim();
+        if (text.length() > 1800) text = text.substring(0, 1800) + "…";
+        String message = "版本：" + tag + "\n\n" + (text.isEmpty() ? "GitHub Release 没有附加说明。" : text)
+                + "\n\n下载源：GitHub Releases\n下载过程由 Android DownloadManager 管理，不设置应用层 30 秒熔断。";
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("发现 GitHub 更新 · " + name)
+                .setMessage(message)
+                .setNegativeButton("稍后", null)
+                .setNeutralButton("打开网页", (d, which) -> openUrl(releaseUrl))
+                .setPositiveButton(apkUrl.isEmpty() ? "打开下载页" : "应用内下载", null)
+                .create();
+        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            if (apkUrl.isEmpty()) openUrl(releaseUrl);
+            else enqueueGithubDownload(apkUrl, tag, updateButton);
+            dialog.dismiss();
+        }));
+        dialog.show();
+    }
+
+    private void enqueueGithubDownload(String apkUrl, String tag, Button updateButton) {
+        if (apkUrl == null || !apkUrl.startsWith("https://github.com/")) {
+            Toast.makeText(this, "更新文件不是 GitHub 官方下载地址", Toast.LENGTH_LONG).show();
+            return;
+        }
+        DownloadManager manager = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+        if (manager == null) {
+            setStatus("Android 下载服务不可用 · 可打开 GitHub Releases 手动下载");
+            return;
+        }
+        try {
+            DownloadManager.Request request = new DownloadManager.Request(Uri.parse(apkUrl));
+            request.setTitle("答辩伴答 " + tag);
+            request.setDescription("从 GitHub Releases 下载更新");
+            request.setMimeType("application/vnd.android.package-archive");
+            request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            request.setDestinationInExternalFilesDir(this, android.os.Environment.DIRECTORY_DOWNLOADS, "defense-assistant-" + tag + ".apk");
+            long id = manager.enqueue(request);
+            getSharedPreferences(UpdateWorker.PREFS, MODE_PRIVATE).edit().putLong(UpdateWorker.DOWNLOAD_ID, id).apply();
+            updateButton.setText("GitHub 更新已加入下载");
+            updateButton.setEnabled(true);
+            updateButton.setOnClickListener(v -> setStatus("Android 下载管理器正在处理更新 · 完成后会弹出安装确认"));
+            setStatus("已从 GitHub 加入下载队列 · 慢速网络会继续等待，不设置应用层熔断");
+        } catch (Exception error) {
+            setStatus("加入 GitHub 下载失败 · " + safeMessage(error));
+        }
+    }
+
+    private void scheduleBackgroundUpdateChecks() {
+        Constraints constraints = new Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .build();
+        PeriodicWorkRequest request = new PeriodicWorkRequest.Builder(UpdateWorker.class, 6, TimeUnit.HOURS)
+                .setConstraints(constraints)
+                .build();
+        WorkManager.getInstance(getApplicationContext()).enqueueUniquePeriodicWork(
+                UPDATE_WORK_NAME, ExistingPeriodicWorkPolicy.KEEP, request);
     }
 
     private boolean isNewerVersion(String remoteTag, String localVersion) {
@@ -748,11 +845,32 @@ public class MainActivity extends Activity {
         }
     }
 
-    @Override protected void onNewIntent(Intent intent) { super.onNewIntent(intent); setIntent(intent); acceptSharedTranscript(intent); }
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        acceptSharedTranscript(intent);
+        if (intent != null && intent.getBooleanExtra(UpdateWorker.EXTRA_CHECK_UPDATES, false)) {
+            handler.postDelayed(() -> {
+                if (updateButton != null) checkGithubUpdate(updateButton);
+            }, 500L);
+        }
+    }
 
     @Override protected void onResume() {
         super.onResume();
+        continuePendingUpdateInstall();
         drainPendingSystemAudioChunks();
+    }
+
+    private void continuePendingUpdateInstall() {
+        SharedPreferences updatePrefs = getSharedPreferences(UpdateWorker.PREFS, MODE_PRIVATE);
+        if (!updatePrefs.getBoolean(UpdateDownloadReceiver.PENDING_INSTALL, false)) return;
+        if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) return;
+        long id = updatePrefs.getLong(UpdateWorker.DOWNLOAD_ID, -1L);
+        if (id >= 0) {
+            updatePrefs.edit().putBoolean(UpdateDownloadReceiver.PENDING_INSTALL, false).apply();
+            setStatus("已获得安装授权 · 请点通知栏中的“答辩伴答更新已下载”继续安装");
+        }
     }
 
     private void drainPendingSystemAudioChunks() {
@@ -1292,11 +1410,13 @@ public class MainActivity extends Activity {
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == NOTIFICATION_REQUEST) {
-            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED && waitingForNotificationPermission) {
-                waitingForNotificationPermission = false;
+            boolean forAudio = waitingForNotificationPermission;
+            boolean forUpdates = requestingUpdateNotificationPermission;
+            waitingForNotificationPermission = false;
+            requestingUpdateNotificationPermission = false;
+            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED && forAudio) {
                 toggleSystemAudio();
-            } else {
-                waitingForNotificationPermission = false;
+            } else if (forAudio) {
                 setStatus("未获得通知权限 · 系统音频服务无法可靠显示前台状态");
             }
             return;
