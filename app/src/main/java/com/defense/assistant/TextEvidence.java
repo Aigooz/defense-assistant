@@ -57,7 +57,7 @@ public final class TextEvidence {
             int remaining = maxChars - output.length();
             if (remaining < 180) break;
             String value = truncate(chunk.text, Math.min(CHUNK_TARGET_CHARS, remaining - 40));
-            output.append("【资料相关片段 ").append(snippets + 1).append("】\n")
+            output.append("[S").append(snippets + 1).append("]\n")
                     .append(value).append("\n\n");
             snippets++;
         }
@@ -100,6 +100,14 @@ public final class TextEvidence {
         String context = buildContext(question, source, maxChars);
         if (!context.isEmpty()) return context;
         return buildContext("", source, Math.min(maxChars, 2500));
+    }
+
+    /** Adds a stable source marker for model prompts without changing the
+     * legacy short-document context contract. */
+    public static String buildCitedContext(String spokenQuestion, String source, int maxChars) {
+        String context = buildSpokenContext(spokenQuestion, source, maxChars);
+        if (context.isEmpty() || context.startsWith("[S1]")) return context;
+        return "[S1]\n" + context;
     }
 
     private static List<Chunk> rankChunks(String question, String source) {

@@ -47,4 +47,12 @@ public class TextEvidenceTest {
         assertTrue(context.contains("研究结论"));
         assertTrue(context.contains("下一步计划"));
     }
+
+    @Test
+    public void citedContextAlwaysHasStableSourceMarker() {
+        String context = TextEvidence.buildCitedContext(
+                "研究方法是什么？", "研究方法：采用分段检索。", 12000);
+        assertTrue(context.startsWith("[S1]"));
+        assertTrue(context.contains("研究方法"));
+    }
 }
