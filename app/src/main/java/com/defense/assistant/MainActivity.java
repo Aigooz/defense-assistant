@@ -111,6 +111,7 @@ public class MainActivity extends Activity {
     private Button stopAnswerButton;
     private CheckBox autoAnswerToggle;
     private CheckBox streamingToggle;
+    private CheckBox englishRecognitionToggle;
     private AnswerRequest activeAnswerRequest;
     private AnswerDraft activeAnswerDraft;
     private String pendingAnswerQuestion = "";
@@ -379,6 +380,9 @@ public class MainActivity extends Activity {
         TextView setHint = label("支持 HTTPS 的 OpenAI 兼容接口。长文档会按当前问题检索相关原文，不截掉后半部分。问题或转写更新会使旧回答失效；留空可用本地提纲。API Key 只在本次运行期间使用。", 13, Color.rgb(102,115,127)); settings.addView(setHint);
         endpointInput = field("接口地址（例如 https://api.openai.com/v1/chat/completions）", prefs.getString("endpoint", "")); settings.addView(endpointInput);
         modelInput = field("模型名称（例如 gpt-4o-mini）", prefs.getString("model", "gpt-4o-mini")); settings.addView(modelInput);
+        Button providerPreset = button("选择模型服务预设"); providerPreset.setBackgroundColor(Color.rgb(71,99,113));
+        providerPreset.setOnClickListener(v -> showProviderPresets());
+        settings.addView(providerPreset);
         apiKeyInput = field("API Key（仅本次运行使用，不会保存）", "");
         apiKeyInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         apiKeyInput.setAutofillHints((String[]) null);
@@ -400,6 +404,20 @@ public class MainActivity extends Activity {
         streamingToggle.setChecked(prefs.getBoolean("streaming", false));
         streamingToggle.setOnCheckedChangeListener((button, checked) -> prefs.edit().putBoolean("streaming", checked).apply());
         settings.addView(streamingToggle);
+        englishRecognitionToggle = new CheckBox(this);
+        englishRecognitionToggle.setText("使用英文语音识别（关闭为普通话）");
+        englishRecognitionToggle.setTextSize(13);
+        englishRecognitionToggle.setTextColor(Color.rgb(23,34,45));
+        englishRecognitionToggle.setPadding(0, dp(6), 0, dp(2));
+        englishRecognitionToggle.setChecked(prefs.getBoolean("englishRecognition", false));
+        englishRecognitionToggle.setOnCheckedChangeListener((button, checked) -> {
+            prefs.edit().putBoolean("englishRecognition", checked).apply();
+            if (listening) {
+                stopListening();
+                startListening();
+            }
+        });
+        settings.addView(englishRecognitionToggle);
         Button save = button("保存设置"); save.setOnClickListener(v -> { prefs.edit().putString("endpoint", endpointInput.getText().toString().trim()).putString("model", modelInput.getText().toString().trim()).putBoolean("streaming", streamingToggle.isChecked()).remove("apiKey").apply(); Toast.makeText(this, "接口与模型设置已保存 · Key 仅本次运行有效", Toast.LENGTH_SHORT).show(); }); settings.addView(save);
         Button update = button("检查 GitHub 更新"); update.setBackgroundColor(Color.rgb(71,99,113)); update.setOnClickListener(v -> checkGithubUpdate(update)); settings.addView(update); root.addView(settings);
 
@@ -527,6 +545,29 @@ public class MainActivity extends Activity {
     private void openUrl(String url) {
         try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); }
         catch (Exception ex) { Toast.makeText(this, "无法打开 GitHub 下载页", Toast.LENGTH_SHORT).show(); }
+    }
+
+    private void showProviderPresets() {
+        String[] names = {"OpenAI", "DeepSeek", "Qwen", "GLM", "Kimi", "自定义"};
+        new AlertDialog.Builder(this)
+                .setTitle("选择模型服务预设")
+                .setItems(names, (dialog, which) -> {
+                    String endpoint;
+                    String model;
+                    switch (which) {
+                        case 0: endpoint = "https://api.openai.com/v1"; model = "gpt-4o-mini"; break;
+                        case 1: endpoint = "https://api.deepseek.com/v1"; model = "deepseek-chat"; break;
+                        case 2: endpoint = "https://dashscope.aliyuncs.com/compatible-mode/v1"; model = "qwen-plus"; break;
+                        case 3: endpoint = "https://open.bigmodel.cn/api/paas/v4"; model = "glm-4-flash"; break;
+                        case 4: endpoint = "https://api.moonshot.cn/v1"; model = "moonshot-v1-8k"; break;
+                        default: return;
+                    }
+                    endpointInput.setText(endpoint);
+                    modelInput.setText(model);
+                    prefs.edit().putString("endpoint", endpoint).putString("model", model).apply();
+                    setStatus("已选择 " + names[which] + " 预设 · 请填入对应 API Key");
+                })
+                .show();
     }
     private void pickFile() {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
@@ -1040,12 +1081,16 @@ public class MainActivity extends Activity {
             return;
         }
         try {
+            boolean english = englishRecognitionToggle != null
+                    ? englishRecognitionToggle.isChecked()
+                    : prefs.getBoolean("englishRecognition", false);
             if (recognizer == null) {
                 recognizer = SpeechRecognizer.createSpeechRecognizer(this);
                 recognizer.setRecognitionListener(listener);
                 recognizerIntent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
                 recognizerIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
-                recognizerIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.SIMPLIFIED_CHINESE.toLanguageTag());
+                recognizerIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE,
+                        english ? Locale.US.toLanguageTag() : Locale.SIMPLIFIED_CHINESE.toLanguageTag());
                 recognizerIntent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
                 recognizerIntent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
             }
@@ -1061,7 +1106,7 @@ public class MainActivity extends Activity {
             listening = true;
             listeningButton.setText("停止收音");
             getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-            setStatus("正在收音 · 当前标记为" + activeSpeaker + " · 请保持应用在前台");
+            setStatus("正在收音 · " + (english ? "英文" : "普通话") + " · 当前标记为" + activeSpeaker + " · 请保持应用在前台");
             recognizer.startListening(recognizerIntent);
         } catch (Exception e) {
             listening = false;
