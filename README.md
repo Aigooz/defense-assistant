@@ -4,7 +4,7 @@
 
 GitHub：<https://github.com/Aigooz/defense-assistant>
 
-当前版本：`v0.4.1`。最低 Android 8.0（API 26），目标 Android 16（API 36）。
+当前版本：`v0.4.2`。最低 Android 8.0（API 26），目标 Android 16（API 36）。
 
 ## 当前能力
 

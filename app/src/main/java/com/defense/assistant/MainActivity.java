@@ -1809,7 +1809,9 @@ public class MainActivity extends Activity {
         if (!matches.isEmpty()) {
             b.append("结论：先用一句话回答“").append(question).append("”。\n");
             b.append("依据：从下面的课题原文中挑选与你实际工作一致的内容说明：\n");
-            for (String match : matches) b.append("• ").append(match).append("\n");
+            for (int i = 0; i < matches.size(); i++) {
+                b.append("[S").append(i + 1).append("] ").append(matches.get(i)).append("\n");
+            }
             b.append("边界：如果老师继续追问数据、条件或局限性，只回答资料中能核对的部分，并说明还需如何验证。\n");
         } else {
             b.append("1 先给结论：用一句话直接回答问题。\n");
